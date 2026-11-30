@@ -21,7 +21,7 @@ typedef struct {
     bool color;
 } Options;
 
-// 
+// 一个目录项显示的名称
 typedef struct {
     char *name;
     struct stat st;
@@ -33,14 +33,14 @@ typedef struct {
     int inode, blocks, links, owner, group, size;
 } ColumnWidths;
 
-// 记录递归路径上的目录
+// 记录递归路径上的目录的设备号
 typedef struct DirectoryAncestor {
     dev_t device;       // 目录所在设备
     ino_t inode;        // 目录在设备上的 inode 编号
     const struct DirectoryAncestor *parent;     // 指向上一层的记录
 } DirectoryAncestor;
 
-// 换算磁盘占用量
+// 换算磁盘占用量，向上取整
 static uintmax_t blocks_to_kib(uintmax_t blocks){
     return blocks / 2 + blocks % 2;
 }
@@ -55,15 +55,15 @@ static ColumnWidths meansure_columns(const Entry *entries, size_t count, const O
     ColumnWidths widths = {0};
     for(size_t i = 0; i < count; i++){
         const struct stat *st = &entries[i].st;
-        if(options->inode){
+        if(options->inode){     // -i
             update_width(&widths.inode, snprintf(NULL, 0, "%ju", (uintmax_t)st->st_ino));
         }
-        if(options->blocks){
+        if(options->blocks){    // -s
             update_width(&widths.blocks, snprintf(NULL, 0, "%ju", blocks_to_kib((uintmax_t)st->st_blocks)));
         }
-        if(options->long_form){
+        if(options->long_form){ // -l
             update_width(&widths.links, snprintf(NULL, 0, "%ju", (uintmax_t)st->st_nlink));
-            update_width(&widths.size, snprintf(NULL, 0, "%jd", (intmax_t)st->st_size));
+            update_width(&widths.size, snprintf(NULL, 0, "%jd", (intmax_t)st->st_size));        // st->st_size 的类型是 off_t，为有符号整型
 
             // 所有者
             const struct passwd *owner = getpwuid(st->st_uid);
@@ -140,15 +140,17 @@ static void printf_long_fields(const struct stat *st, const ColumnWidths *widths
     printf("%*jd %s ", widths->size, (intmax_t)st->st_size, modifide);
 }
 
+// 读取符号链接里保存的目标路径，并在链接名后打印 -> 目标路径
 static bool print_linf_target(const char *full_path){
     size_t capacity = 256;
     while(1){
+        // 分配 256 字节缓冲区
         char *target = malloc(capacity);
         if(target == NULL){
             perror(full_path);
             return 0;
         }
-
+        // 读取链接中保存的路径
         ssize_t length = readlink(full_path, target, capacity);
         if(length < 0){
             perror(full_path);
@@ -198,7 +200,7 @@ static bool printf_Entry(const char *name, const char *full_path, const struct s
     if(options->long_form){
         printf_long_fields(st, widths);
     }
-    
+    // 上色
     const char *color = options->color ? file_color(st->st_mode) : NULL;
     if(color) fputs(color, stdout);
     fputs(name, stdout);
@@ -241,12 +243,12 @@ bool list_directory(const char *path, const Options *options, bool show_header,
     }
 
     // 准备存放目录项的数组
-    Entry *entries = NULL;
-    size_t count = 0;
-    size_t capacity = 0;
-    int failed = 0;
-    size_t path_length = strlen(path);
-    const char *separator = path[path_length - 1] == '/' ? "" : "/";
+    Entry *entries = NULL;                  // 保存目录项
+    size_t count = 0;                       // 记录已经保存了多少个目录项
+    size_t capacity = 0;                    // 记录已分配的空间能容纳多少个目录项
+    int failed = 0;                         // 记录出错
+    size_t path_length = strlen(path);      // 记录目录路径 path 的字节数
+    const char *separator = path[path_length - 1] == '/' ? "" : "/";    //	检查 path 的最后一个字符
 
     // 在循环里读取下一个目录项
     while(1){
@@ -259,14 +261,13 @@ bool list_directory(const char *path, const Options *options, bool show_header,
             }
             break;
         }
-        // 过滤以'.' 开头的文件名
+        // 过滤以'.' 开头的文件名 -a
         if(!options->all && entry->d_name[0] == '.'){
             continue;
         }
-
+        // 目录名长度
         size_t name_length = strlen(entry->d_name);
-
-        // 判断溢出
+        // 判断溢出，-2 是为了给可能需要的 / 和字符串末尾的 '\0' 各留 1 字节
         if(name_length > SIZE_MAX - path_length - 2){
             fprintf(stderr, "%s:路径过长\n", path);
             failed = 1;
@@ -313,7 +314,7 @@ bool list_directory(const char *path, const Options *options, bool show_header,
             entries = grown;
             capacity = new_capacity;
         }
-
+        // 复制文件名
         item.name = strdup(entry->d_name);
         if(item.name == NULL){
             perror(path);
@@ -388,19 +389,19 @@ bool list_directory(const char *path, const Options *options, bool show_header,
 }
 
 int main(int argc, char *argv[]){
-    Options options = {.color = isatty(STDERR_FILENO)};     // 根据标准输出是否指向终端来决定是否着色
+    Options options = {.color = isatty(STDOUT_FILENO)};     // 根据标准输出是否指向终端来决定是否着色
     int c;
-    // 判断
+    // getopt 读出 -alRtrish 的字母
     while((c = getopt(argc, argv, "alRtrish")) != -1){
         switch (c){
-        case 'a': options.all = 1; break;
-        case 'l': options.long_form = 1; break;
-        case 'R': options.recursive = 1; break;
-        case 't': options.time_sort = 1; break;
-        case 'r': options.reverse = 1; break;
-        case 'i': options.inode = 1; break;
-        case 's': options.blocks = 1; break;
-        case 'h': options.human = 1; break;
+        case 'a': options.all = 1;          break;      // -a
+        case 'l': options.long_form = 1;    break;      // -l
+        case 'R': options.recursive = 1;    break;      // -R
+        case 't': options.time_sort = 1;    break;      // -t
+        case 'r': options.reverse = 1;      break;      // -r
+        case 'i': options.inode = 1;        break;      // -i
+        case 's': options.blocks = 1;       break;      // -s
+        case 'h': options.human = 1;        break;      // -h(还没写)
         default:
             fprintf(stderr, "用法: %s [-alRtris] [路径...]\n", argv[0]);
             return 1;
@@ -411,14 +412,14 @@ int main(int argc, char *argv[]){
     bool printed = false;
     const ColumnWidths single_file_widths = {0};        // 提供最小列宽
 
-    if(optind == argc){
+    if(optind == argc){                         // 没有读到字符
         if(!list_directory(".", &options, options.recursive, &printed, NULL)) status = 1;
     }else{
         for(int i = optind; i < argc; i++){
             const char *path = argv[i];
             struct stat st;
 
-            if(lstat(path, &st) != 0){
+            if(lstat(path, &st) != 0){          // 用 lstat() 读属性
                 perror(path);
                 status = 1;
                 continue;
