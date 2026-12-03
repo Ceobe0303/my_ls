@@ -1,4 +1,4 @@
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE         // 启用 GNU 扩展，同时也启用 POSIX 接口
 
 #include<stdio.h>
 #include<stdlib.h>
